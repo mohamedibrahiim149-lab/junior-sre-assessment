@@ -5,7 +5,8 @@ param(
     [string]$OutputFile = (Join-Path $PSScriptRoot 'output/results.csv'),
     [ValidateRange(1, 120)][int]$TimeoutSec = 10,
     [int]$WarnDays = 30,
-    [double]$SlowSeconds = 2
+    [double]$SlowSeconds = 2,
+    [string]$WebhookUrl
 )
 
 Set-StrictMode -Version Latest
@@ -224,6 +225,21 @@ function Get-ExitCodeForResults {
 
 
 
+function Send-CriticalWebhook {
+    param([string]$Url, $Results)
+    $critical = @($Results | Where-Object Status -eq 'CRITICAL')
+    if ($critical.Count -eq 0) { return }
+    $body = @{
+        text     = "$($critical.Count) CRITICAL result(s) from health-check on $([Environment]::MachineName)"
+        critical = @($critical | ForEach-Object { @{ url = $_.Url; reason = $_.Reason } })
+    } | ConvertTo-Json -Depth 4
+    try {
+        Invoke-RestMethod -Uri $Url -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 10 | Out-Null
+        Write-Host "Webhook notification sent ($($critical.Count) critical)."
+    }
+    catch { Write-Warning "Webhook notification failed: $($_.Exception.Message)" }
+}
+
 if (-not (Test-Path -LiteralPath $InputFile -PathType Leaf)) {
     Write-Host "ERROR: Input file not found: $InputFile" -ForegroundColor Red
     exit 3
@@ -272,5 +288,7 @@ $ok   = @($results | Where-Object Status -eq 'OK').Count
 $warn = @($results | Where-Object Status -eq 'WARNING').Count
 $crit = @($results | Where-Object Status -eq 'CRITICAL').Count
 Write-Host "Summary: $ok OK, $warn WARNING, $crit CRITICAL"
+
+if ($WebhookUrl) { Send-CriticalWebhook -Url $WebhookUrl -Results $results }
 
 exit (Get-ExitCodeForResults -Results $results)
